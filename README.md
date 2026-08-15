@@ -61,8 +61,8 @@ LLM Answer + Sources
 - Python 3.11
 - LangChain
 - FAISS (faiss-cpu)
-- Sentence Transformers
-- PyPDF
+- Sentence Transformers || CrossEncoder
+- PyMuPDF
 
 
 
