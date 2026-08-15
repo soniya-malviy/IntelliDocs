@@ -36,159 +36,67 @@ export const queryDocument = async (req, res) => {
       });
     }
 
-
-    const pythonExecutable = path.join(
-      projectRoot,
-      "ai-agent/venv/bin/python"
-    );
-
-    const scriptPath = path.join(
-      projectRoot,
-      "ai-agent/query_rag.py"
-    );
-
-    // Check if Python executable exists
-    try {
-      await import('fs/promises').then(fs => fs.access(pythonExecutable));
-    } catch (e) {
-      console.error(`Python executable not found at: ${pythonExecutable}`);
-      return res.status(500).json({
-        message: "Server configuration error",
-        error: "Python environment is not set up correctly. Please contact support."
-      });
-    }
-
     console.log('\n========================================');
-    console.log('🔍 QUERY REQUEST RECEIVED');
+    console.log('🔍 QUERY REQUEST RECEIVED (FastAPI proxy)');
     console.log('========================================');
     console.log('📝 Question:', question);
     console.log('📚 Document ID:', docId);
-    console.log('🐍 Python executable:', pythonExecutable);
-    console.log('📄 Script path:', scriptPath);
     console.log('========================================\n');
 
-    const pythonProcess = spawn(pythonExecutable, [
-      scriptPath,
-      question,  // Stringify to handle spaces/special chars
-      docId
-    ], {
-      cwd: path.join(projectRoot, "ai-agent")
-    });
+    setCorsHeaders(req, res);
 
-    let timedOut = false;
-    let output = "";
-    let errorOutput = "";
-
-    // Set a timeout for the Python process
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      pythonProcess.kill('SIGTERM');
-      console.error('🕰 Python process timed out after 60 seconds');
-      
-      // CRITICAL: Always set CORS headers before sending any response
-      setCorsHeaders(req, res);
-      return res.status(504).json({
-        message: "Request timeout. The server is taking too long to process your question. Please try again with a simpler question or smaller document.",
-        error: "Python process timeout"
+    try {
+      const response = await fetch('http://127.0.0.1:8000/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, doc_id: docId })
       });
-    }, 60000); // 60 second timeout
 
-    pythonProcess.stdout.on('data', (data) => {
-      output += data.toString();
-    });
-
-    pythonProcess.stderr.on('data', (data) => {
-      errorOutput += data.toString();
-      // Print Python stderr output (which includes our console logs) to Node.js console
-      process.stderr.write(data);
-    });
-
-    pythonProcess.on('close', (code) => {
-      // Clear the timeout if process finished
-      clearTimeout(timeout);
-
-      // CRITICAL: Always set CORS headers before sending any response
-      // This is needed because the callback runs outside the normal Express middleware chain
-      setCorsHeaders(req, res);
-
-      if (timedOut) {
-        // Already handled timeout above
-        return;
+      if (!response.ok) {
+        throw new Error(`FastAPI returned status ${response.status}`);
       }
 
-      if (code !== 0) {
-        console.error('Python script error:', errorOutput);
-        return res.status(500).json({
-          message: "Error processing your question",
-          error: errorOutput
-        });
-      }
+      // Set headers for SSE streaming
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
 
-        try {
-          const result = JSON.parse(output);
-
-          // Skip the document status check - it's causing the error
-          // The Python script handles document processing state
-          
-
-        // Handle explicit errors from Python script
-        if (result.status === 'error') {
-          if (result.error === 'VECTOR_STORE_MISSING') {
-            return res.status(404).json({
-              message: "Document not found or not processed yet. Please upload the document first.",
-              error: "VECTOR_STORE_MISSING"
-            });
-          }
-          
-          return res.status(500).json({
-            message: "Error processing your question",
-            error: result.error
-          });
+      // Node 18 fetch returns a web stream (ReadableStream)
+      // Pipe it to the Express response using a reader
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(value);
         }
-
-        // Success response
-        res.status(200).json({
-          message: "Question answered successfully",
-          data: result
-        });
-      } catch (parseError) {
-        console.error('Error parsing Python output:', parseError);
-        return res.status(500).json({
-          message: "Error processing your question",
-          error: "Invalid response from Python script"
-        });
+      } finally {
+        reader.releaseLock();
       }
-    });
-
-    // Handle Python process errors
-    pythonProcess.on('error', (error) => {
-      console.error('Python process spawn error:', error);
-      // Ensure CORS headers are set even on spawn errors
-      setCorsHeaders(req, res);
-      res.status(500).json({
-        message: "Failed to start Python process",
-        error: error.message
-      });
-    });
-
-    // Handle Python process exit without proper output
-    pythonProcess.on('exit', (code, signal) => {
-      console.log('Python process exited:', { code, signal });
-      if (code === null && !signal) {
-        console.error('Python process exited without proper code or signal');
-        setCorsHeaders(req, res);
+      res.end();
+      
+    } catch (err) {
+      console.error('FastAPI fetch error:', err);
+      // Only set status if headers haven't been sent yet
+      if (!res.headersSent) {
         res.status(500).json({
-          message: "Python process exited unexpectedly",
-          error: "Process terminated without proper exit code"
+          message: "Error processing your question with AI service",
+          error: err.message
         });
+      } else {
+        res.end();
       }
-    });
+    }
 
   } catch (error) {
     console.error('Query error:', error);
-    res.status(500).json({
-      message: "Internal server error",
-      error: error.message
-    });
+    if (!res.headersSent) {
+      res.status(500).json({
+        message: "Internal server error",
+        error: error.message
+      });
+    } else {
+      res.end();
+    }
   }
 };

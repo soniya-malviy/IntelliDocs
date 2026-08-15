@@ -142,7 +142,15 @@ app.use("/api/auth", authRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/documents", queryRoutes);
 
-/* ---------------- HEALTH ---------------- */
+/* ---------------- HEALTH & ROOT ---------------- */
+app.get("/", (req, res) => {
+  res.json({
+    status: "ok",
+    message: "IntelliDocs API Server is running 🚀",
+    time: new Date().toISOString(),
+  });
+});
+
 app.get("/api/health", (req, res) => {
   res.json({
     status: "Server running 🚀",

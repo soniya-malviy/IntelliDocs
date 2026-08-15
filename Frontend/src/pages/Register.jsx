@@ -89,9 +89,7 @@ export default function Register() {
       <div className="w-full max-w-md">
         {/* Brand Header */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-r from-green-600 to-emerald-600 mb-4">
-            <UserPlus className="w-8 h-8 text-white" />
-          </div>
+          <img src="/logo.jpeg" alt="IntelliDocs Logo" className="w-16 h-16 rounded-2xl mx-auto mb-4 object-cover shadow-xl border border-gray-800" />
           <h1 className="text-3xl font-bold text-white mb-2">Create Account</h1>
           <p className="text-gray-400">Join our AI-powered document assistant</p>
         </div>

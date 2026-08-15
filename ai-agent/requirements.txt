@@ -6,3 +6,8 @@ langchain-text-splitters
 numpy
 python-dotenv
 groq
+pymupdf
+fastapi
+uvicorn
+pydantic
+httpx

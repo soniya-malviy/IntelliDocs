@@ -7,10 +7,7 @@ import numpy as np
 from dotenv import load_dotenv
 from groq import Groq
 
-from embeddings import get_embedding
-
-import sys
-import os
+from embeddings import get_embedding, rerank
 
 
 # ---------------- LOAD ENV ----------------
@@ -44,92 +41,33 @@ def load_vector_store(doc_id):
     return index, metadata
 
 
-def retrieve_chunks(question, doc_id, k=3):
+def retrieve_chunks(question, doc_id, k=3, candidate_k=20):
     # Embed query
     query_embedding = get_embedding(question)
 
     # Load document-specific index
     index, metadata = load_vector_store(doc_id)
 
-    # Vector search
-    distances, indices = index.search(np.array([query_embedding]), k)
+    # Widen initial vector search (candidates), not just final k
+    n_candidates = min(candidate_k, index.ntotal)
+    distances, indices = index.search(np.array([query_embedding]), n_candidates)
 
-    # Fetch chunks
-    chunks = [metadata["chunks"][i] for i in indices[0]]
+    # Pull all candidate chunk texts
+    candidate_chunks = [metadata["chunks"][i] for i in indices[0]]
 
-    return chunks
+    # Rerank candidates down to true top-k
+    top_chunks = rerank(question, candidate_chunks, top_k=k)
+
+    print("candidate_chunks:", candidate_chunks , "top_chunks:", top_chunks)
+
+    return top_chunks
 
 
 # ---------------- GROQ GENERATION ----------------
 def groq_generate(system_prompt, user_prompt, call_type="GENERAL"):
-    # Log what's being sent to Groq
-    print(f"\n{'=' * 60}", file=sys.stderr)
-    print(f"🔵 Groq API Call: {call_type}", file=sys.stderr)
-    print(f"{'=' * 60}", file=sys.stderr)
+    print(f"🟡 Request to Groq ({call_type}):", file=sys.stderr)
+    print(json.dumps({"model": MODEL_NAME, "temperature": 0.2}, indent=2), file=sys.stderr)
 
-    # Extract query/question from user_prompt if it contains "Question:"
-    query_sent = None
-    context_sent = None
-    if "Question:" in user_prompt:
-        parts = user_prompt.split("Question:")
-        if len(parts) > 1:
-            context_part = (
-                parts[0].replace("Context:", "").strip()
-                if "Context:" in parts[0]
-                else None
-            )
-            query_part = parts[1].strip()
-            if context_part:
-                context_sent = context_part
-                query_sent = query_part.split("\n")[0].strip()
-            else:
-                query_sent = query_part.split("\n")[0].strip()
-
-    if query_sent:
-        print(f"📝 QUERY SENT TO Groq: {query_sent[:200]}...", file=sys.stderr)
-
-    if context_sent:
-        context_length = len(context_sent)
-        print(
-            f"📄 CONTEXT SENT (NOT FULL PDF): {context_length} characters",
-            file=sys.stderr,
-        )
-        print(f"   First 200 chars: {context_sent[:200]}...", file=sys.stderr)
-        print(f"   ✅ This is RETRIEVED CHUNKS, NOT the full PDF", file=sys.stderr)
-    else:
-        # Check if it's facts/key points
-        if "Facts:" in user_prompt:
-            print(
-                f"📋 KEY POINTS SENT (extracted facts, not full PDF)", file=sys.stderr
-            )
-        else:
-            print(f"📝 Only query/question sent (no context)", file=sys.stderr)
-
-    # Log the request data to stderr
-    request_data = {
-        "model": MODEL_NAME,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.2,
-    }
-    print(f"\n📤 Full Request Data:", file=sys.stderr)
-    print(
-        json.dumps(
-            {
-                "model": request_data["model"],
-                "system_prompt_length": len(system_prompt),
-                "user_prompt_length": len(user_prompt),
-                "temperature": request_data["temperature"],
-            },
-            indent=2,
-        ),
-        file=sys.stderr,
-    )
-    print(f"{'=' * 60}\n", file=sys.stderr)
-
-    # Make the actual API call
     try:
         response = client.chat.completions.create(
             model=MODEL_NAME,
@@ -139,61 +77,9 @@ def groq_generate(system_prompt, user_prompt, call_type="GENERAL"):
             ],
             temperature=0.2,
         )
-
-        # Log the response to stderr
-        print(f"\n{'=' * 60}", file=sys.stderr)
-        print(f"📥 Groq API Response", file=sys.stderr)
-        print(f"{'=' * 60}", file=sys.stderr)
-        print(
-            json.dumps(
-                {
-                    "id": response.id,
-                    "model": response.model,
-                    "usage": {
-                        "prompt_tokens": response.usage.prompt_tokens,
-                        "completion_tokens": response.usage.completion_tokens,
-                        "total_tokens": response.usage.total_tokens,
-                    },
-                    "choices": [
-                        {
-                            "message": {
-                                "role": response.choices[0].message.role,
-                                "content": response.choices[0].message.content[:200]
-                                + "..."
-                                if len(response.choices[0].message.content) > 200
-                                else response.choices[0].message.content,
-                            },
-                            "finish_reason": response.choices[0].finish_reason,
-                        }
-                    ],
-                },
-                indent=2,
-            ),
-            file=sys.stderr,
-        )
-        print(f"{'=' * 60}\n", file=sys.stderr)
-
         return response.choices[0].message.content.strip()
 
     except Exception as e:
-        error_type = type(e).__name__
-        print(f"\n🚨 Groq API Error: {error_type}", file=sys.stderr)
-        print(f"Message: {str(e)}", file=sys.stderr)
-
-        # Handle specific Groq errors
-        if hasattr(e, "error") and e.error:
-            error_details = e.error
-            print(
-                f"Error Details: {json.dumps(error_details, indent=2)}", file=sys.stderr
-            )
-
-            if error_details.get("type") in ["rate_limit_error", "insufficient_quota"]:
-                raise RuntimeError("QUOTA_EXCEEDED")
-            elif error_details.get("type") == "invalid_request_error":
-                if "Your API key is invalid" in str(e):
-                    raise RuntimeError("INVALID_API_KEY")
-
-        # For other errors, return a generic error
         raise RuntimeError(f"API_ERROR: {str(e)}")
 
 
@@ -254,28 +140,14 @@ Do NOT add new information.
 
 # ---------------- MAIN RAG PIPELINE ----------------
 def answer_question(question, doc_id):
-    print(f"\n{'=' * 60}", file=sys.stderr)
-    print(f"🚀 STARTING RAG QUERY PROCESS", file=sys.stderr)
-    print(f"{'=' * 60}", file=sys.stderr)
-    print(f"❓ ORIGINAL QUESTION: {question}", file=sys.stderr)
-    print(f"📚 Document ID: {doc_id}", file=sys.stderr)
+    print(f"🟠 Question: {question}", file=sys.stderr)
 
     chunks = retrieve_chunks(question, doc_id)
     context = "\n".join(chunks)
 
-    print(f"\n📦 RETRIEVED CHUNKS INFO:", file=sys.stderr)
-    print(f"   Number of chunks: {len(chunks)}", file=sys.stderr)
-    print(f"   Total context length: {len(context)} characters", file=sys.stderr)
-    print(
-        f"   ✅ Sending ONLY these {len(chunks)} relevant chunks to OpenAI",
-        file=sys.stderr,
-    )
-    print(f"   ❌ NOT sending the full PDF", file=sys.stderr)
-    print(
-        f"   First chunk preview: {chunks[0][:150] if chunks else 'N/A'}...",
-        file=sys.stderr,
-    )
-    print(f"{'=' * 60}\n", file=sys.stderr)
+    print(f"📦 Chunks sent to LLM ({len(chunks)} chunks):", file=sys.stderr)
+    for i, chunk in enumerate(chunks):
+        print(f"  [{i+1}] {chunk}", file=sys.stderr)
 
     raw_answer = grounded_answer(question, context)
 

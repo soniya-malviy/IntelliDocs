@@ -1,10 +1,10 @@
 // ChatBox.jsx - Updated with persistent chat
 import React from "react";
 import { useState, useEffect, useRef } from "react";
-import { Send, Bot, User, Sparkles, Copy, CheckCircle, RefreshCw, ChevronDown, BookOpen, Lightbulb, FileText, CheckCircle2 } from "lucide-react";
+import { Send, Bot, User, Sparkles, Copy, CheckCircle, RefreshCw, ChevronDown, BookOpen, Lightbulb, FileText, CheckCircle2, Menu } from "lucide-react";
 import api from "../api/axios";
 
-export default function ChatBox({ selectedDocumentId, chatHistory = [], setChatHistory }) {
+export default function ChatBox({ selectedDocumentId, selectedDocumentName, chatHistory = [], setChatHistory, sidebarOpen, setSidebarOpen, userName = "User" }) {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
@@ -19,17 +19,12 @@ export default function ChatBox({ selectedDocumentId, chatHistory = [], setChatH
     if (selectedDocumentId) {
       const savedMessages = localStorage.getItem(`chat_${selectedDocumentId}`);
       if (savedMessages) {
-        // console.log(savedMessages
-        // )
         setMessages(JSON.parse(savedMessages));
       } else {
         setMessages([]);
       }
     }
   }, [selectedDocumentId]);
-
-  console.log(messages
-  )
 
   // Save messages to localStorage whenever they change
   useEffect(() => {
@@ -77,40 +72,118 @@ const askQuestion = async () => {
   };
 
   setMessages(prev => [...prev, userMessage]);
+  setQuestion("");
+
+  const botMessagePlaceholder = {
+    type: "bot",
+    data: {
+      answer: "",
+      key_points: [],
+      sources: []
+    },
+    timestamp: new Date().toISOString()
+  };
+
+  setMessages(prev => [...prev, botMessagePlaceholder]);
 
   try {
     setLoading(true);
 
-    const res = await api.post("/documents/query", {
-      question,
-      docId: selectedDocumentId,
+    const token = localStorage.getItem("token");
+    const baseUrl = import.meta.env.VITE_API_URL || "/api";
+    const response = await fetch(`${baseUrl}/documents/query`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { "Authorization": `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({
+        question,
+        docId: selectedDocumentId,
+      }),
     });
 
-    const botMessage = {
-      type: "bot",
-      data: res.data.data, // important: use .data.data
-      timestamp: new Date().toISOString()
-    };
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
 
-    setMessages(prev => [...prev, botMessage]);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        const cleaned = line.trim();
+        if (!cleaned.startsWith("data:")) continue;
+
+        try {
+          const jsonStr = cleaned.slice(5).trim();
+          const parsed = JSON.parse(jsonStr);
+
+          if (parsed.error) {
+            throw new Error(parsed.error);
+          }
+
+          if (parsed.type === "meta") {
+            setMessages(prev => {
+              const updated = [...prev];
+              const targetIdx = updated.length - 1;
+              if (updated[targetIdx]) {
+                const targetMsg = updated[targetIdx];
+                updated[targetIdx] = {
+                  ...targetMsg,
+                  data: {
+                    ...targetMsg.data,
+                    sources: parsed.sources !== undefined ? parsed.sources : targetMsg.data.sources,
+                    key_points: parsed.key_points !== undefined ? parsed.key_points : targetMsg.data.key_points
+                  }
+                };
+              }
+              return updated;
+            });
+          } else if (parsed.type === "content") {
+            setMessages(prev => {
+              const updated = [...prev];
+              const targetIdx = updated.length - 1;
+              if (updated[targetIdx]) {
+                const targetMsg = updated[targetIdx];
+                updated[targetIdx] = {
+                  ...targetMsg,
+                  data: {
+                    ...targetMsg.data,
+                    answer: targetMsg.data.answer + parsed.content
+                  }
+                };
+              }
+              return updated;
+            });
+          }
+        } catch (e) {
+          console.error("Error parsing stream chunk:", e);
+        }
+      }
+    }
 
   } catch (error) {
-    let errorText = "Sorry, I couldn't process your request.";
-
-    const errorMessage = {
-      type: "bot",
-      data: {
-        answer: errorText,
-        key_points: [],
-        sources: []
-      },
-      timestamp: new Date().toISOString()
-    };
-
-    setMessages(prev => [...prev, errorMessage]);
+    console.error("Query streaming failed:", error);
+    setMessages(prev => {
+      const updated = [...prev];
+      const targetIdx = updated.length - 1;
+      if (updated[targetIdx]) {
+        updated[targetIdx].data.answer = "Sorry, I couldn't process your request. Please ensure the backend and AI servers are running.";
+      }
+      return updated;
+    });
   } finally {
     setLoading(false);
-    setQuestion("");
   }
 };
 
@@ -148,266 +221,235 @@ const askQuestion = async () => {
   };
 
   return (
-    <div className="flex flex-col h-full glass-card rounded-2xl overflow-hidden border border-gray-800/50 shadow-2xl">
-      {/* Header - Fixed */}
-      <div className="flex-shrink-0 bg-gray-800/50 px-4 py-3 sm:px-6 sm:py-4 border-b border-gray-700 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600">
-            <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-semibold text-white truncate">AI Document Assistant</h2>
-            <p className="text-xs sm:text-sm text-gray-400 truncate">Ask questions about your uploaded documents</p>
-          </div>
-        </div>
-        {messages.length > 0 && (
-          <button
-            onClick={clearChat}
-            className="flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors flex-shrink-0"
-          >
-            <RefreshCw className="w-3 h-3 sm:w-4 sm:h-4" />
-            <span className="hidden xs:inline">Clear Chat</span>
-          </button>
-        )}
-      </div>
+    <div className="flex flex-col h-full w-full bg-[#090d16] overflow-hidden relative">
+      {/* Floating Clear Thread Button (Top Right) */}
+      {messages.length > 0 && (
+        <button
+          onClick={clearChat}
+          className="absolute top-4 right-4 z-20 p-2 bg-[#0c1220]/80 hover:bg-gray-800 border border-gray-800/80 rounded-xl text-gray-400 hover:text-white transition-all shadow-lg backdrop-blur-sm"
+          title="Clear Thread"
+        >
+          <RefreshCw className="w-5 h-5" />
+        </button>
+      )}
 
-      {/* Messages Container - Scrollable */}
+      {/* Messages Container - ChatGPT style */}
       <div
         ref={messagesContainerRef}
-        className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gradient-to-b from-gray-900 to-gray-950 min-h-0 scroll-smooth relative"
+        className="flex-1 overflow-y-auto bg-gradient-to-b from-[#090d16] to-[#05070c] scroll-smooth relative pt-16"
       >
         {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-8">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center rounded-full bg-gradient-to-r from-gray-800 to-gray-900 border border-gray-700 mb-4 sm:mb-6">
-              <Bot className="w-8 h-8 sm:w-10 sm:h-10 text-blue-400" />
+          <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-3xl mx-auto py-8">
+            {/* Bot Icon */}
+            <div className="w-14 h-14 flex items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500/20 to-indigo-500/20 border border-blue-500/30 mb-4 shadow-2xl">
+              <Bot className="w-7 h-7 text-blue-400" />
             </div>
-            <h3 className="text-lg sm:text-xl font-semibold text-white mb-2 sm:mb-3">Welcome!</h3>
-            <p className="text-sm sm:text-base text-gray-400 max-w-md mb-4 sm:mb-6">
+
+            {/* Hello Greeting */}
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-white mb-2 tracking-tight">
+              Hello, <span className="bg-gradient-to-r from-blue-400 via-indigo-300 to-purple-400 bg-clip-text text-transparent">{userName}</span>
+            </h1>
+            <p className="text-sm text-gray-400 mb-8 max-w-md">
               {selectedDocumentId
-                ? "Ask questions about your selected document to get instant answers with sources."
-                : "Please select a document from the Documents tab to start chatting."
+                ? "What would you like to explore in your document today?"
+                : "Select a document from the left sidebar to start asking questions."
               }
             </p>
-            <div className="w-full max-w-md grid grid-cols-1 xs:grid-cols-2 gap-2 sm:gap-3">
+
+            {/* Centered Input Box when no messages exist */}
+            <div className="w-full mb-6">
+              <div className="relative flex items-center bg-[#0c1220] border border-gray-800 rounded-2xl shadow-2xl focus-within:border-blue-500/60 transition-all p-1">
+                <textarea
+                  className="w-full bg-transparent border-0 rounded-2xl py-3.5 pl-4 pr-12 text-white placeholder-gray-500 focus:outline-none focus:ring-0 resize-none text-sm sm:text-base leading-relaxed"
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  onKeyPress={handleKeyPress}
+                  placeholder={selectedDocumentId ? "Ask anything about your document..." : "Select a document from the sidebar to begin..."}
+                  rows="1"
+                  style={{ minHeight: "54px", maxHeight: "180px" }}
+                  disabled={!selectedDocumentId || loading}
+                />
+                <button
+                  onClick={askQuestion}
+                  disabled={!question.trim() || !selectedDocumentId || loading}
+                  className="absolute right-3 p-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-xl hover:from-blue-500 hover:to-indigo-500 disabled:opacity-20 disabled:cursor-not-allowed transition-all shadow-md"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[10px] text-gray-500 text-center mt-2.5">
+                {selectedDocumentId ? "Enter to send • Shift + Enter for new line • Grounded context only" : "Select a document from the left sidebar"}
+              </p>
+            </div>
+
+            {/* Suggested Prompt Buttons */}
+            <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {[
-                "What are the main points?",
-                "Summarize the document",
-                "Key recommendations?",
-                "Explain the findings"
+                "Summarize the key points of this document",
+                "What are the main takeaways?",
+                "Provide a short overview and conclusion",
+                "List all major topics discussed"
               ].map((q, i) => (
                 <button
                   key={i}
                   onClick={() => setQuestion(q)}
                   disabled={!selectedDocumentId}
-                  className="p-3 text-xs sm:text-sm text-left bg-gray-800 rounded-lg border border-gray-700 hover:border-blue-500/50 hover:bg-gray-750 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="p-3 text-xs sm:text-sm text-left bg-[#0c1220]/60 rounded-xl border border-gray-800/80 hover:border-blue-500/40 hover:bg-[#0c1220] transition-all text-gray-300 disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-between group"
                 >
-                  <p className="text-gray-300 truncate">{q}</p>
+                  <span className="truncate pr-2">{q}</span>
+                  <Sparkles className="w-3.5 h-3.5 text-blue-400/60 group-hover:text-blue-400 flex-shrink-0" />
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <div className="space-y-5 sm:space-y-6">
+          <div className="w-full space-y-6 py-6">
             {messages.map((m, i) => (
               <div
                 key={i}
-                className={`flex ${m.type === "user" ? "justify-end" : "justify-start"} animate-in fade-in slide-in-from-bottom-2 duration-300`}
-                style={{ animationDelay: `${i * 50}ms` }}
+                className={`flex w-full ${m.type === "user" ? "justify-end" : "justify-start"} px-4 sm:px-6 lg:px-8`}
               >
-                <div className={`max-w-[95%] sm:max-w-[80%] ${m.type === "user" ? "ml-auto" : ""}`}>
-                  {/* Message Header */}
-                  <div className={`flex items-center gap-2 sm:gap-2.5 mb-2 sm:mb-3 ${m.type === "user" ? "justify-end" : ""}`}>
-                    {m.type === "bot" && (
-                      <div className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-gradient-to-br from-emerald-500/20 to-green-500/20 border border-emerald-500/30 shadow-sm">
-                        <Bot className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
+                <div className={`flex gap-4 max-w-2xl ${m.type === "user" ? "flex-row-reverse" : "flex-row"}`}>
+                  {/* Icon / Avatar */}
+                  <div className="flex-shrink-0">
+                    {m.type === "bot" ? (
+                      <div className="w-8 h-8 flex items-center justify-center rounded-lg bg-emerald-500/10 border border-emerald-500/20 shadow-inner">
+                        <Bot className="w-4 h-4 text-emerald-400" />
+                      </div>
+                    ) : (
+                      <div className="w-8 h-8 flex items-center justify-center rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 shadow-inner">
+                        <User className="w-4 h-4" />
                       </div>
                     )}
-                    <span className="text-xs font-medium text-gray-400">
-                      {m.type === "user" ? "You" : "AI Assistant"}
-                    </span>
-                    {m.type === "user" && (
-                      <div className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-gradient-to-br from-blue-500/20 to-indigo-500/20 border border-blue-500/30 shadow-sm">
-                        <User className="w-4 h-4 sm:w-5 sm:h-5 text-blue-400" />
-                      </div>
-                    )}
-                    <span className="text-xs text-gray-500/70 hidden xs:inline font-mono">{formatTime(m.timestamp)}</span>
                   </div>
 
-                  {/* Message Content */}
-                  <div className={`
-                ${m.type === "user"
-                      ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-2xl rounded-tr-none shadow-lg"
-                      : "bg-gradient-to-br from-gray-800 to-gray-800/90 text-gray-200 rounded-2xl rounded-tl-none border border-gray-700/50 shadow-xl backdrop-blur-sm"
-                    } p-4 sm:p-5 relative group
-              `}>
-                    {m.type === "user" ? (
-                      <p className="text-white text-sm sm:text-base break-words leading-relaxed">{m.text}</p>
-                    ) : (
-                      <div className="space-y-4">
-                        {/* Answer Section with Copy Button */}
-                        <div className="relative">
-                          <div className="flex items-start justify-between gap-3">
-                            <p className="text-gray-100 text-sm sm:text-base leading-relaxed break-words flex-1">
-                              {m.data?.answer}
-                            </p>
-                            <button
-                              onClick={() => copyToClipboard(m.data.answer, i)}
-                              className="flex-shrink-0 p-2 text-gray-400 hover:text-gray-200 hover:bg-gray-700/50 rounded-lg transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 active:scale-95"
-                              title="Copy answer"
-                            >
-                              {copiedMessageId === i ? (
-                                <CheckCircle2 className="w-4 h-4 text-green-400 animate-in zoom-in duration-200" />
-                              ) : (
-                                <Copy className="w-4 h-4" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
+                  {/* Content Area inside Bubble */}
+                  <div className="min-w-0 flex flex-col">
+                    <div className={`flex items-center gap-2 mb-1.5 ${m.type === "user" ? "justify-end" : "justify-start"}`}>
+                      <span className="text-[10px] text-gray-500 font-mono">{formatTime(m.timestamp)}</span>
+                    </div>
 
-                        {/* Key Points Section */}
-                        {m.data.key_points && m.data.key_points.length > 0 && (
-                          <div className="mt-4 pt-4 border-t border-gray-700/50">
-                            <div className="flex items-center gap-2 mb-3">
-                              <div className="p-1.5 bg-gradient-to-br from-yellow-500/20 to-orange-500/20 rounded-lg">
-                                <Lightbulb className="w-4 h-4 text-yellow-400" />
+                    <div className={`p-4 rounded-2xl text-sm sm:text-base leading-relaxed break-words shadow-lg ${
+                      m.type === "user"
+                        ? "bg-gradient-to-br from-blue-600 to-indigo-600 text-white rounded-tr-none"
+                        : "bg-[#0c1220]/80 border border-gray-800/80 text-gray-200 rounded-tl-none"
+                    }`}>
+                      {m.type === "user" ? (
+                        <p className="whitespace-pre-wrap">{m.text}</p>
+                      ) : (
+                        <div className="space-y-4">
+                          {/* Main Text / Thinking state */}
+                          <div className="relative group">
+                            {!m.data?.answer ? (
+                              <div className="flex items-center gap-2 text-xs text-gray-400 py-1">
+                                <div className="flex space-x-1">
+                                  <div className="h-1.5 w-1.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                                  <div className="h-1.5 w-1.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                                  <div className="h-1.5 w-1.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                                </div>
+                                <span className="font-medium text-emerald-400/90">Searching document & thinking...</span>
                               </div>
-                              <h4 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                                Key Points
-                                <span className="text-xs font-normal text-gray-400">({m.data.key_points.length})</span>
-                              </h4>
-                            </div>
-                            <div className="space-y-2.5 ml-8">
-                              {m.data.key_points.map((point, idx) => (
-                                <div key={idx} className="flex items-start gap-3 group/item">
-                                  <div className="flex-shrink-0 mt-1.5">
-                                    <div className="w-1.5 h-1.5 bg-gradient-to-br from-blue-400 to-indigo-500 rounded-full"></div>
-                                  </div>
-                                  <p className="text-sm text-gray-300 leading-relaxed break-words flex-1">
-                                    {point}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Sources Section */}
-                        {m.data.sources && m.data.sources.length > 0 && (
-                          <div className="mt-4 pt-4 border-t border-gray-700/50">
-                            <details className="group/source">
-                              <summary className="flex items-center justify-between cursor-pointer p-2.5 -mx-2.5 rounded-lg hover:bg-gray-700/30 transition-colors">
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <div className="p-1.5 bg-gradient-to-br from-purple-500/20 to-pink-500/20 rounded-lg">
-                                    <FileText className="w-4 h-4 text-purple-400" />
-                                  </div>
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span className="text-sm font-semibold text-gray-200">
-                                      Sources
-                                    </span>
-                                    <span className="px-2 py-0.5 bg-gray-700/50 text-xs text-gray-400 rounded-full">
-                                      {m.data.sources.length}
-                                    </span>
-                                  </div>
-                                </div>
-                                <svg
-                                  className="w-4 h-4 text-gray-400 group-open/source:rotate-180 transition-transform flex-shrink-0"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
+                            ) : (
+                              <div className="flex items-start justify-between gap-4">
+                                <p className="flex-1 whitespace-pre-wrap text-sm sm:text-base leading-relaxed text-gray-200">{m.data.answer}</p>
+                                <button
+                                  onClick={() => copyToClipboard(m.data.answer, i)}
+                                  className="flex-shrink-0 p-1 text-gray-500 hover:text-gray-300 rounded transition-all opacity-0 group-hover:opacity-100"
+                                  title="Copy response"
                                 >
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                </svg>
-                              </summary>
-                              <div className="mt-3 space-y-2.5">
-                                {m.data.sources.map((source, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="p-3 bg-gray-900/40 rounded-lg border border-gray-700/30 hover:border-gray-600/50 transition-colors"
-                                  >
-                                    <div className="flex items-start gap-2">
-                                      <BookOpen className="w-3.5 h-3.5 text-gray-500 mt-0.5 flex-shrink-0" />
-                                      <p className="text-xs sm:text-sm text-gray-400 leading-relaxed break-words flex-1">
-                                        {source}
-                                      </p>
-                                    </div>
-                                  </div>
-                                ))}
+                                  {copiedMessageId === i ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-green-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
                               </div>
-                            </details>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    )}
+
+                          {/* Key Points */}
+                          {m.data?.key_points && m.data.key_points.length > 0 && (
+                            <div className="pt-3 border-t border-gray-800/60">
+                              <div className="flex items-center gap-1.5 mb-2">
+                                <Lightbulb className="w-3.5 h-3.5 text-yellow-400" />
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Key Points</span>
+                              </div>
+                              <ul className="space-y-1.5 pl-1">
+                                {m.data.key_points.map((point, idx) => (
+                                  <li key={idx} className="flex gap-2 text-xs sm:text-sm text-gray-300">
+                                    <span className="text-blue-400">•</span>
+                                    <span>{point}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {/* Sources */}
+                          {m.data?.sources && m.data.sources.length > 0 && (
+                            <div className="pt-3 border-t border-gray-800/60">
+                              <details className="group/source">
+                                <summary className="flex items-center justify-between cursor-pointer list-none text-[10px] font-bold uppercase tracking-wider text-gray-400 hover:text-gray-200">
+                                  <div className="flex items-center gap-1.5">
+                                    <FileText className="w-3.5 h-3.5 text-purple-400" />
+                                    <span>Sources ({m.data.sources.length})</span>
+                                  </div>
+                                  <ChevronDown className="w-3 h-3 transition-transform group-open/source:rotate-180" />
+                                </summary>
+                                <div className="mt-2 space-y-1.5">
+                                  {m.data.sources.map((source, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="p-2 bg-[#05070c]/50 rounded-lg border border-gray-900 text-[11px] text-gray-400 leading-relaxed"
+                                    >
+                                      {source}
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
             ))}
-            {loading && (
-              <div className="flex justify-start animate-in fade-in slide-in-from-bottom-2 duration-300">
-                <div className="max-w-[95%] sm:max-w-[80%]">
-                  <div className="flex items-center gap-2 sm:gap-2.5 mb-2 sm:mb-3">
-                    <div className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-full bg-gradient-to-br from-emerald-500/20 to-green-500/20 border border-emerald-500/30 shadow-sm animate-pulse">
-                      <Bot className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
-                    </div>
-                    <span className="text-xs font-medium text-gray-400">AI Assistant</span>
-                  </div>
-                  <div className="bg-gradient-to-br from-gray-800 to-gray-800/90 text-gray-200 rounded-2xl rounded-tl-none border border-gray-700/50 shadow-xl p-4 sm:p-5">
-                    <div className="flex items-center gap-3">
-                      <div className="flex space-x-1.5">
-                        <div className="h-2 w-2 bg-gradient-to-br from-blue-400 to-indigo-500 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                        <div className="h-2 w-2 bg-gradient-to-br from-blue-400 to-indigo-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                        <div className="h-2 w-2 bg-gradient-to-br from-blue-400 to-indigo-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
-                      </div>
-                      <span className="text-sm text-gray-400 font-medium">Analyzing document...</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
-        {/* Scroll anchor */}
         <div ref={messagesEndRef} />
-
-        {/* Scroll to bottom button */}
-        {showScrollButton && (
-          <button
-            onClick={scrollToBottom}
-            className="absolute bottom-4 right-4 p-3 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-full shadow-lg hover:from-blue-700 hover:to-indigo-700 transition-all z-10"
-            aria-label="Scroll to bottom"
-          >
-            <ChevronDown className="w-5 h-5" />
-          </button>
-        )}
       </div>
 
-      {/* Input Area - Fixed */}
-      <div className="flex-shrink-0 p-3 sm:p-4 border-t border-gray-800 bg-gray-900/30">
-        <div className="flex gap-2 sm:gap-3">
-          <div className="flex-1 relative">
-            <textarea
-              className="w-full bg-gray-800 border border-gray-700 rounded-xl p-3 sm:p-4 pr-10 sm:pr-12 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 resize-none text-sm sm:text-base"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyPress={handleKeyPress}
-              placeholder={selectedDocumentId ? "Ask a question about your document..." : "Select a document to start chatting..."}
-              rows="1"
-              style={{ minHeight: "48px", maxHeight: "120px" }}
-              disabled={!selectedDocumentId || loading}
-            />
-            <button
-              onClick={askQuestion}
-              disabled={!question.trim() || !selectedDocumentId || loading}
-              className="absolute right-2 sm:right-3 bottom-2 sm:bottom-3 p-1.5 sm:p-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg sm:rounded-xl hover:from-blue-700 hover:to-indigo-700 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-            >
-              <Send className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
+      {/* Input Area - Rendered at bottom only when conversation has started */}
+      {messages.length > 0 && (
+        <div className="flex-shrink-0 border-t border-gray-800/60 bg-gradient-to-t from-[#05070c] to-[#090d16] p-4 sm:p-6">
+          <div className="max-w-3xl mx-auto w-full relative">
+            <div className="relative flex items-center bg-[#0c1220]/80 border border-gray-800 rounded-2xl shadow-xl focus-within:border-blue-500/50 transition-all">
+              <textarea
+                className="w-full bg-transparent border-0 rounded-2xl py-4 pl-4 pr-12 text-white placeholder-gray-500 focus:outline-none focus:ring-0 resize-none text-sm sm:text-base leading-relaxed"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyPress={handleKeyPress}
+                placeholder={selectedDocumentId ? "Ask a question about your document..." : "Select a document in the sidebar to start..."}
+                rows="1"
+                style={{ minHeight: "56px", maxHeight: "200px" }}
+                disabled={!selectedDocumentId || loading}
+              />
+              <button
+                onClick={askQuestion}
+                disabled={!question.trim() || !selectedDocumentId || loading}
+                className="absolute right-3 p-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-20 disabled:cursor-not-allowed transition-all"
+              >
+                <Send className="w-4.5 h-4.5" />
+              </button>
+            </div>
+            <p className="text-[10px] text-gray-500 text-center mt-2.5">
+              {selectedDocumentId ? "Enter to send • Shift + Enter for new line • Grounded context only" : "Select a document from the left sidebar"}
+            </p>
           </div>
         </div>
-        <p className="text-xs text-gray-500 text-center mt-2 sm:mt-3">
-          {selectedDocumentId ? "Press Enter to send • Shift + Enter for new line" : "Select a document from the Documents tab"}
-        </p>
-      </div>
+      )}
     </div>
   );
 }

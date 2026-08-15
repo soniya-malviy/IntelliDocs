@@ -16,71 +16,41 @@ const backendRoot = path.resolve(__dirname, "../..");
 const aiAgentDir = path.resolve(backendRoot, "../ai-agent");
 
 // Helper function to process document asynchronously
-const processDocumentAsync = async (filePath, documentId, pythonExecutable, scriptPath, aiAgentDir) => {
-  return new Promise((resolve, reject) => {
-    console.log("Starting document processing:", {
-      documentId: documentId,
-      filePath: filePath,
-      python: pythonExecutable,
-      script: scriptPath,
+const processDocumentAsync = async (filePath, documentId) => {
+  try {
+    console.log("Starting document processing via FastAPI:", {
+      documentId,
+      filePath
     });
 
-    // Spawn Python process
-    const pythonProcess = spawn(
-      pythonExecutable,
-      [scriptPath, filePath, documentId.toString()],
-      { cwd: aiAgentDir }
-    );
-
-    let output = "";
-    let errorOutput = "";
-
-    pythonProcess.stdout.on("data", (data) => {
-      output += data.toString();
-      console.log(`[Python stdout] ${data.toString()}`);
+    const response = await fetch('http://127.0.0.1:8000/index', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_path: filePath, doc_id: documentId.toString() })
     });
 
-    pythonProcess.stderr.on("data", (data) => {
-      errorOutput += data.toString();
-      console.error(`[Python stderr] ${data.toString()}`);
-    });
+    const data = await response.json();
 
-    pythonProcess.on("error", (err) => {
-      console.error("Python spawn error:", err);
-      reject(err);
-    });
+    const document = await Document.findById(documentId);
+    if (!document) {
+      console.error(`Document ${documentId} not found during processing`);
+      throw new Error("Document not found");
+    }
 
-    pythonProcess.on("close", async (code) => {
-      try {
-        const document = await Document.findById(documentId);
-        if (!document) {
-          console.error(`Document ${documentId} not found during processing`);
-          return reject(new Error("Document not found"));
-        }
-
-        if (code !== 0 || !output.includes("INDEXING_SUCCESS")) {
-          console.error("Indexing failed:", {
-            code,
-            output,
-            errorOutput
-          });
-
-          document.status = "failed";
-          await document.save();
-          reject(new Error(errorOutput || "Unknown indexing error"));
-        } else {
-          // Success
-          document.status = "processed";
-          await document.save();
-          console.log(`✅ Document ${documentId} processed successfully`);
-          resolve();
-        }
-      } catch (err) {
-        console.error("Error updating document status:", err);
-        reject(err);
-      }
-    });
-  });
+    if (!response.ok || data.status !== "success") {
+      console.error("Indexing failed:", data);
+      document.status = "failed";
+      await document.save();
+      throw new Error(data.detail || "Unknown indexing error");
+    } else {
+      document.status = "processed";
+      await document.save();
+      console.log(`✅ Document ${documentId} processed successfully`);
+    }
+  } catch (err) {
+    console.error("Error updating document status:", err);
+    throw err;
+  }
 };
 
 export const uploadDocument = async (req, res) => {
@@ -192,10 +162,7 @@ export const uploadDocument = async (req, res) => {
     setImmediate(() => {
       processDocumentAsync(
         absoluteFilePath,
-        document._id,
-        pythonExecutable,
-        scriptPath,
-        aiAgentDir
+        document._id
       ).catch((error) => {
         console.error(`❌ Background processing failed for document ${document._id}:`, error);
         // Error already logged and document status updated in processDocumentAsync

@@ -12,22 +12,23 @@ import axios from "axios";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/* ---------- KEEP-ALIVE RELOADER ---------- */
-const url = process.env.RENDER_URL || "http://localhost:5001";
-const interval = 30000; // 30 seconds
+/* ---------- KEEP-ALIVE RELOADER (RENDER DEPLOYMENT ONLY) ---------- */
+if (process.env.RENDER_URL) {
+  const url = process.env.RENDER_URL;
+  const interval = 30000; // 30 seconds
 
-// Reloader Function
-function reloadWebsite() {
-  axios.get(url)
-    .then(response => {
-      console.log(`Reloaded at ${new Date().toISOString()}: Status Code ${response.status}`);
-    })
-    .catch(error => {
-      console.error(`Error reloading at ${new Date().toISOString()}:`, error.message);
-    });
+  function reloadWebsite() {
+    axios.get(url)
+      .then(response => {
+        console.log(`Reloaded at ${new Date().toISOString()}: Status Code ${response.status}`);
+      })
+      .catch(error => {
+        console.error(`Error reloading at ${new Date().toISOString()}:`, error.message);
+      });
+  }
+
+  setInterval(reloadWebsite, interval);
 }
-
-setInterval(reloadWebsite, interval);
 
 /* ---------- DB ---------- */
 connectDB();

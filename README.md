@@ -203,6 +203,10 @@ MODEL_NAME = "llama-3.1-8b-instant"
   
 Note: CORS configured to allow Vercel frontend domain.
 
+Demmo Video link
+
+https://www.loom.com/share/869179c03b3e437da3b7848710e09319
+
 
  
 ## Author
